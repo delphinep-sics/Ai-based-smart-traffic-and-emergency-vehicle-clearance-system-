@@ -1,0 +1,90 @@
+{% extends 'base.html' %}
+
+{% block title %}Manage Police{% endblock %}
+
+{% block content %}
+<section class="u-section u-bg-light py-5">
+    <div class="container">
+        <div class="d-flex justify-content-between align-items-center mb-4">
+            <h2>Police Officers Management</h2>
+            <div>
+                <form method="POST" action="{% url 'clear_all_police' %}" class="d-inline">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-danger me-2" onclick="return confirm('WARNING: Are you sure you want to delete ALL police officers? This cannot be undone!')">Clear All</button>
+                </form>
+                <a href="{% url 'admin_dashboard' %}" class="btn btn-outline-secondary">Back to Dashboard</a>
+            </div>
+        </div>
+
+        <div class="card shadow-sm border-0">
+            <div class="card-body">
+                <div class="table-responsive">
+                    <table class="table table-hover align-middle">
+                        <thead class="table-dark">
+                            <tr>
+                                <th>Username</th>
+                                <th>Name</th>
+                                <th>Email</th>
+                                <th>Assigned Junctions</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for police in police_users %}
+                            <tr>
+                                <td>{{ police.username }}</td>
+                                <td>{{ police.get_full_name|default:"N/A" }}</td>
+                                <td>{{ police.email }}</td>
+                                <td>
+                                    <form method="POST" action="{% url 'assign_junction' police.id %}" class="d-flex w-100 m-0">
+                                        {% csrf_token %}
+                                        <select name="junction_id" class="form-select form-select-sm me-2 junction-select" required>
+                                            <option value="" disabled hidden {% if not police.police_profile.assigned_junction %}selected{% endif %}>Select Junction</option>
+                                            {% for junction in junctions %}
+                                                <option value="{{ junction.id }}" {% if police.police_profile.assigned_junction.id == junction.id %}selected{% endif %}>{{ junction.name }}</option>
+                                            {% endfor %}
+                                        </select>
+                                        <button type="submit" class="btn btn-sm btn-success assign-btn" {% if not police.police_profile.assigned_junction %}disabled{% endif %}>Assign</button>
+                                    </form>
+                                </td>
+                                <td>
+                                    <a href="javascript:void(0)" onclick="if(confirm('Delete user?')) { window.location.href='{% url 'delete_police' police.id %}'; }" class="btn btn-sm btn-danger">Delete</a>
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr>
+                                <td colspan="5" class="text-center text-muted py-4">No police officers registered yet.
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <div class="mt-3">
+                    <a href="{% url 'add_police' %}" class="u-btn u-btn-primary">Add New Police Officer</a>
+                    <small class="text-muted d-block mt-2">Note: For this demo, clicking "Add" is a placeholder
+                        UI.</small>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const selects = document.querySelectorAll('.junction-select');
+        selects.forEach(select => {
+            const row = select.closest('tr');
+            const btn = row.querySelector('.assign-btn');
+            
+            select.addEventListener('change', function () {
+                if (this.value) {
+                    btn.disabled = false;
+                } else {
+                    btn.disabled = true;
+                }
+            });
+        });
+    });
+</script>
+{% endblock %}

@@ -1,0 +1,242 @@
+/* 
+   Nicepage-inspired Design System 
+   Focus: Vibrant colors, Overlapping blocks, Web 3.0 aesthetics
+*/
+
+:root {
+    --primary-color: #F15048; /* Vibrant Orange-Red */
+    --secondary-color: #B23C8A; /* Deep Purple */
+    --accent-blue: #648BD1;
+    --accent-orange: #EF925B;
+    --accent-green: #63B663;
+    --bg-light: #FAFAFA;
+    --bg-alt: #F2F2F2;
+    --text-main: #333333;
+    --text-muted: #999999;
+    --font-heading: 'Montserrat', sans-serif;
+    --font-body: 'Roboto', sans-serif;
+}
+
+html {
+    min-height: 100%;
+    margin: 0;
+    padding: 0;
+    background: url('../images/bg.jpg') no-repeat center center fixed !important;
+    background-size: 100% 100% !important;
+}
+
+body {
+    font-family: var(--font-body);
+    color: var(--text-main);
+    line-height: 1.6;
+    overflow-x: hidden;
+    min-height: 100vh;
+    background: transparent !important;
+}
+
+/* app-background class is now redundant but kept for compatibility */
+.app-background {
+    background: transparent !important;
+}
+
+
+/* Ensure no other backgrounds block the main one */
+.u-section {
+    background: transparent !important;
+}
+
+
+h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-heading);
+    font-weight: 700;
+}
+
+/* --- Utilities --- */
+.u-section {
+    padding: 80px 0;
+}
+
+.u-bg-light { background-color: rgba(255, 255, 255, 0.4) !important; }
+.u-bg-alt { background-color: rgba(242, 242, 242, 0.4) !important; }
+
+.card {
+    background-color: rgba(255, 255, 255, 0.7) !important;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255, 255, 255, 0.2) !important;
+    box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.1) !important;
+}
+
+.card.bg-dark {
+    background-color: rgba(20, 20, 20, 0.85) !important;
+    border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+.card.bg-dark h1, .card.bg-dark h2, .card.bg-dark h3, .card.bg-dark h4, .card.bg-dark p, .card.bg-dark .text-light {
+    color: #fff !important;
+}
+
+.navbar-logo {
+    height: 90px;
+    width: auto;
+    transition: transform 0.3s ease;
+}
+
+.navbar-brand span {
+    transition: color 0.3s ease;
+}
+
+.navbar-brand:hover .navbar-logo {
+    transform: scale(1.1) rotate(5deg);
+}
+
+.navbar-brand:hover span {
+    color: var(--primary-color) !important;
+}
+
+.u-btn {
+    padding: 15px 50px;
+    border-radius: 50px;
+    font-weight: 700;
+    text-transform: uppercase;
+    transition: all 0.3s ease;
+    border: none;
+    display: inline-block;
+}
+
+.u-btn-primary {
+    background-color: var(--primary-color);
+    color: #fff;
+}
+
+.u-btn-primary:hover {
+    background-color: #d8433b;
+    transform: scale(1.05);
+    color: #fff;
+}
+
+.u-btn-secondary {
+    background-color: var(--secondary-color);
+    color: #fff;
+}
+
+/* --- Navbar --- */
+.navbar {
+    padding: 20px 0;
+    transition: all 0.3s ease;
+}
+
+.navbar-brand {
+    font-family: var(--font-heading);
+    font-weight: 800;
+    font-size: 1.5rem;
+    color: var(--text-main) !important;
+}
+
+.nav-link {
+    font-weight: 500;
+    color: var(--text-main) !important;
+    margin: 0 15px;
+}
+
+/* --- Hero Section --- */
+.hero-section {
+    position: relative;
+    padding: 120px 0;
+    background: linear-gradient(135deg, #fff 50%, var(--bg-light) 50%);
+}
+
+.hero-content {
+    z-index: 2;
+    position: relative;
+}
+
+.hero-title {
+    font-size: 4rem;
+    margin-bottom: 20px;
+    line-height: 1.1;
+}
+
+.hero-overlap-block {
+    position: relative;
+    margin-top: 50px;
+}
+
+.hero-image-wrapper {
+    position: relative;
+    z-index: 1;
+}
+
+.hero-image-wrapper::after {
+    content: '';
+    position: absolute;
+    top: 20px;
+    left: -20px;
+    width: 100%;
+    height: 100%;
+    background-color: var(--secondary-color);
+    z-index: -1;
+    border-radius: 10px;
+}
+
+/* --- Feature Cards --- */
+.feature-card {
+    padding: 40px;
+    text-align: center;
+    border-radius: 15px;
+    transition: transform 0.3s ease;
+    height: 100%;
+    border: none;
+}
+
+.feature-card:hover {
+    transform: translateY(-10px);
+}
+
+.feature-icon {
+    font-size: 3rem;
+    margin-bottom: 20px;
+    color: #fff;
+}
+
+.feature-card.bg-blue { background-color: var(--accent-blue); color: #fff; }
+.feature-card.bg-orange { background-color: var(--accent-orange); color: #fff; }
+.feature-card.bg-green { background-color: var(--accent-green); color: #fff; }
+
+/* --- Asymmetric Section --- */
+.asymmetric-section {
+    position: relative;
+    padding: 100px 0;
+}
+
+.overlap-text-box {
+    background: #fff;
+    padding: 60px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.05);
+    margin-left: -100px;
+    position: relative;
+    z-index: 2;
+    border-radius: 10px;
+}
+
+@media (max-width: 991.98px) {
+    .overlap-text-box {
+        margin-left: 0;
+        margin-top: -50px;
+    }
+    .hero-title {
+        font-size: 2.5rem;
+    }
+}
+
+/* --- Animations --- */
+[data-reveal] {
+    opacity: 0;
+    transform: translateY(30px);
+    transition: all 0.8s ease;
+}
+
+[data-reveal].revealed {
+    opacity: 1;
+    transform: translateY(0);
+}

@@ -1,0 +1,470 @@
+{% extends 'base.html' %}
+
+{% block title %}Driver Dashboard{% endblock %}
+
+{% block content %}
+<!-- Leaflet CSS -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+
+<style>
+    /* Smooth movement for ambulance icon */
+    .leaflet-marker-icon {
+        transition: transform 0.5s linear !important;
+    }
+</style>
+
+<section class="u-section u-bg-light">
+    <div class="container-fluid px-5">
+        <h2 class="mb-4">Driver Dashboard - Live Tracking</h2>
+        <div class="row">
+            <div class="col-lg-9">
+                <div class="card shadow-sm border-0 p-0 overflow-hidden" style="height: 700px;">
+                    <div id="city-map" style="width: 100%; height: 100%; z-index: 1;"></div>
+                </div>
+            </div>
+            <div class="col-lg-3">
+                <div class="card shadow-sm border-0 p-4">
+                    <h4>Route Control</h4>
+                    <p class="text-muted small">Click on the map to set your destination.</p>
+                    <hr>
+                    <div class="mb-3">
+                        <label class="form-label fw-bold">Destination</label>
+                        <input type="text" id="dest-display" class="form-control" placeholder="Not Selected (Click Map)"
+                            readonly>
+                    </div>
+
+                    <button id="start-route-btn" class="u-btn u-btn-primary w-100 mb-3" disabled>Start Emergency
+                        Route</button>
+                    <button id="emergency-request-btn" class="btn btn-warning w-100 mb-3 fw-bold text-dark rounded-pill"
+                        disabled>🚨 Send Emergency Request</button>
+                    <button id="end-route-btn" class="btn btn-outline-danger w-100 rounded-pill" disabled>End
+                        Route</button>
+
+                    <div class="mt-4">
+                        <h5>System Status:</h5>
+                        <p id="driver-status" class="text-secondary fw-bold">Awaiting Destination...</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Leaflet JS -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
+        const mapSocket = new WebSocket(wsScheme + '://' + window.location.host + '/ws/map/');
+
+        const startBtn = document.getElementById('start-route-btn');
+        const endBtn = document.getElementById('end-route-btn');
+        const reqBtn = document.getElementById('emergency-request-btn');
+        const statusText = document.getElementById('driver-status');
+        const destDisplay = document.getElementById('dest-display');
+
+        let simulationInterval;
+        let routeColor = '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0');
+        const ambId = 'AMB-{{ user.username }}';
+
+        // Setup Map
+        var map = L.map('city-map').setView([8.50, 76.94], 13);
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; OpenStreetMap'
+        }).addTo(map);
+
+        // Render Junctions
+        var junctions = [
+            {% for junction in junctions %}
+            {
+            "id": {{ junction.id }},
+        "name": "{{ junction.name|escapejs }}",
+        "lat": parseFloat("{{ junction.latitude|default_if_none:'8.5241' }}"),
+        "lng": parseFloat("{{ junction.longitude|default_if_none:'76.9366' }}"),
+        "status": "{{ junction.current_status }}"
+            },
+        {% endfor %}
+        ];
+
+    var signalMarkers = {};
+    junctions.forEach(function (j) {
+        var color = j.status === 'GREEN' ? 'green' : (j.status === 'YELLOW' ? 'orange' : 'red');
+        signalMarkers[j.id] = L.circleMarker([j.lat, j.lng], {
+            radius: 12, fillColor: color, color: '#fff', weight: 2, opacity: 1, fillOpacity: 0.8
+        }).bindPopup("<b>" + j.name + "</b>").addTo(map);
+    });
+
+    // Driver Start Logic
+    let startJunction = junctions.length > 0 ? junctions[Math.floor(Math.random() * junctions.length)] : { lat: 8.51, lng: 76.94 };
+    let currentLat = startJunction.lat;
+    let currentLng = startJunction.lng;
+    let destLat = null;
+    let destLng = null;
+    let routeCoords = [];
+    let broadcastPath = []; // Downsampled path for WebSocket broadcasts
+
+    const ambIcon = L.divIcon({
+        className: 'custom-div-icon',
+        html: `<div style="width: 45px; height: 45px; display: flex; align-items: center; justify-content: center; font-size: 36px; filter: drop-shadow(0 0 2px white); transform-origin: 22px 36px; transition: transform 0.5s linear;">🚑</div>`,
+        iconSize: [45, 45],
+        iconAnchor: [22, 36]
+    });
+
+    const destIcon = L.divIcon({
+        className: 'custom-dest-icon',
+        html: `<div style="background-color:black; color:white; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 12px; border: 2px solid white;">🏁</div>`,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12]
+    });
+
+    let driverMarker = L.marker([currentLat, currentLng], { icon: ambIcon }).addTo(map);
+    let destMarker = null;
+    let routeLine = null;
+    let junctionsOnRoute = [];
+    let isDriving = false;
+    let isEmergencyActive = false;
+    let activeJunctions = {}; // Maps { junction_id: original_status }
+    let notifiedJunctions = {}; // To prevent multiple alerts per junction
+
+    function getDistance(lat1, lon1, lat2, lon2) {
+        const R = 6371000; // Earth's radius in meters
+        const dLat = (lat2 - lat1) * Math.PI / 180;
+        const dLon = (lon2 - lon1) * Math.PI / 180;
+        const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return R * c;
+    }
+
+    function getJunctionRoutePoint(j, path, thresholdMeters = 50) {
+        // Find the index on the route closest to the junction
+        let bestIndex = -1;
+        let bestDist = thresholdMeters;
+        for (let i = 0; i < path.length; i++) {
+            let d = getDistance(j.lat, j.lng, path[i][0], path[i][1]);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIndex = i;
+            }
+        }
+        return bestIndex;
+    }
+
+    function calculateBearing(lat1, lon1, lat2, lon2) {
+        const radLat1 = lat1 * Math.PI / 180;
+        const radLat2 = lat2 * Math.PI / 180;
+        const radLon1 = lon1 * Math.PI / 180;
+        const radLon2 = lon2 * Math.PI / 180;
+        const y = Math.sin(radLon2 - radLon1) * Math.cos(radLat2);
+        const x = Math.cos(radLat1) * Math.sin(radLat2) -
+                  Math.sin(radLat1) * Math.cos(radLat2) * Math.cos(radLon2 - radLon1);
+        const theta = Math.atan2(y, x);
+        const bearing = (theta * 180 / Math.PI + 360) % 360;
+        return (bearing + 90) % 360; // Offset +90 ensures the windshield leads.
+    }
+
+    map.on('click', function (e) {
+        if (isDriving) return;
+
+        destLat = e.latlng.lat;
+        destLng = e.latlng.lng;
+        destDisplay.value = `${destLat.toFixed(4)}, ${destLng.toFixed(4)}`;
+
+        if (destMarker) map.removeLayer(destMarker);
+        destMarker = L.marker([destLat, destLng], { icon: destIcon }).addTo(map);
+
+        statusText.innerHTML = "<span class='text-muted'>Calculating route...</span>";
+
+        // Fetch OSRM Driving Route Geometry
+        fetch(`https://router.project-osrm.org/route/v1/driving/${currentLng},${currentLat};${destLng},${destLat}?overview=full&geometries=geojson`)
+            .then(res => res.json())
+            .then(data => {
+        if (data.routes && data.routes.length > 0) {
+                    const coords = data.routes[0].geometry.coordinates; // comes back [lng, lat]
+                    const fullRouteCoords = coords.map(c => [c[1], c[0]]); // Leaflet needs [lat, lng]
+
+                    // Apply the [::4] downsample "concept" natively to the parent array structure
+                    routeCoords = fullRouteCoords.filter((_, i) => i % 4 === 0);
+                    if (routeCoords[routeCoords.length - 1] !== fullRouteCoords[fullRouteCoords.length - 1]) {
+                        routeCoords.push(fullRouteCoords[fullRouteCoords.length - 1]);
+                    }
+
+                    // Directly pair the broadcast baseline to what we're actually tracing!
+                    broadcastPath = routeCoords;
+
+                    if (routeLine) map.removeLayer(routeLine);
+                    routeLine = L.polyline(routeCoords, { color: routeColor, weight: 4 }).addTo(map);
+
+                    // Snap destination marker to the exact end of the route geometry
+                    const lastPoint = routeCoords[routeCoords.length - 1];
+                    if (destMarker) destMarker.setLatLng(lastPoint);
+
+                    // Filter junctions that are actually on this route and deduplicate by name
+                    const uniqueJunctions = {};
+                    junctions.forEach(j => {
+                        let idx = getJunctionRoutePoint(j, routeCoords);
+                        if (idx !== -1 && (!uniqueJunctions[j.name] || idx < uniqueJunctions[j.name].routeIndex)) {
+                            uniqueJunctions[j.name] = { ...j, routeIndex: idx };
+                        }
+                    });
+                    junctionsOnRoute = Object.values(uniqueJunctions);
+                    console.log("Junctions on route (deduplicated):", junctionsOnRoute.map(j => j.name));
+
+                    startBtn.disabled = false;
+                    reqBtn.disabled = false;
+                    statusText.innerHTML = "<span class='text-primary fw-bold'>Road Route Set. Ready to request clearance.</span>";
+                }
+            })
+            .catch(err => {
+                console.error("OSRM Routing error", err);
+                statusText.innerHTML = "<span class='text-danger'>Route calculation failed.</span>";
+            });
+    });
+
+    startBtn.onclick = function () {
+        if (!destLat || !destLng || routeCoords.length === 0) return;
+        isDriving = true;
+        isEmergencyActive = true; // Ensure simulation triggers clearance
+        activeJunctions = {};     // Reset active trackers
+        notifiedJunctions = {};   // Reset notification lock
+        startBtn.disabled = true;
+        reqBtn.disabled = true;
+        endBtn.disabled = false;
+        statusText.innerHTML = "<span class='text-success fw-bold'>Emergency Route Active! Following Road...</span>";
+
+        if (mapSocket.readyState === WebSocket.OPEN) {
+            mapSocket.send(JSON.stringify({
+                type: 'route_start',
+                ambulance_id: ambId,
+                route_path: broadcastPath, // Send downsampled path
+                color: routeColor
+            }));
+        }
+
+        let pointIndex = 0;
+        let firstUpdateSent = false;
+        let currentAccumulatedRotation = 0;
+        let lastTick = performance.now();
+
+        simulationInterval = setInterval(function () {
+            let now = performance.now();
+            let elapsed = now - lastTick;
+            lastTick = now;
+            
+            // Chrome throttles background tabs. Calculate missed ticks:
+            let ticks = Math.round(elapsed / 500);
+            if (ticks < 1) ticks = 1;
+            if (pointIndex >= routeCoords.length - 1) {
+                endBtn.click();
+                return;
+            }
+
+            pointIndex += Math.max(1, (1 * ticks));
+            if (pointIndex >= routeCoords.length) pointIndex = routeCoords.length - 1;
+            currentLat = routeCoords[pointIndex][0];
+            currentLng = routeCoords[pointIndex][1];
+
+            // Rotation Logic: Calculate bearing to next point for road-curve tilting
+            let targetBearing = 0;
+            if (pointIndex < routeCoords.length - 1) {
+                targetBearing = calculateBearing(currentLat, currentLng, routeCoords[pointIndex+1][0], routeCoords[pointIndex+1][1]);
+            } else if (pointIndex > 0) {
+                targetBearing = calculateBearing(routeCoords[pointIndex-1][0], routeCoords[pointIndex-1][1], currentLat, currentLng);
+            }
+
+            let delta = targetBearing - (currentAccumulatedRotation % 360);
+            if (delta > 180) delta -= 360;
+            else if (delta < -180) delta += 360;
+            currentAccumulatedRotation += delta;
+
+            driverMarker.setLatLng([currentLat, currentLng]);
+            const el = driverMarker.getElement();
+            if (el) {
+                const innerDiv = el.querySelector('div');
+                if (innerDiv) {
+                    innerDiv.style.transform = `rotate(${currentAccumulatedRotation}deg)`;
+                }
+            }
+
+            // Advanced 4-Stage Proximity Logic (600/500/100/200)
+            if (isEmergencyActive) {
+                junctionsOnRoute.forEach(junction => {
+                    let dist = getDistance(currentLat, currentLng, junction.lat, junction.lng);
+                    let isLeaving = pointIndex >= junction.routeIndex;
+
+                    // Stage 1: Green (Clearance Hold) - < 500m Approach OR < 100m Leaving
+                    if ((!isLeaving && dist < 500) || (isLeaving && dist < 100)) {
+                        if (junction.status !== 'GREEN') {
+                            if (!activeJunctions.hasOwnProperty(junction.id)) activeJunctions[junction.id] = junction.status;
+                            junction.status = 'GREEN';
+                            if (signalMarkers[junction.id]) signalMarkers[junction.id].setStyle({ fillColor: 'green' });
+                            
+                            // Prevent redundant alerts per junction approach
+                            if (!notifiedJunctions[junction.name]) {
+                                notifiedJunctions[junction.name] = true;
+                                fetch('/api/signal/update/', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+                                    body: JSON.stringify({ junction_id: junction.id, status: 'GREEN', trigger_alert: true })
+                                }).catch(err => console.error("Signal GREEN error", err));
+                            } else {
+                                // Just update signal without triggering notification
+                                fetch('/api/signal/update/', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+                                    body: JSON.stringify({ junction_id: junction.id, status: 'GREEN', trigger_alert: false })
+                                }).catch(err => console.error("Signal GREEN (no alert) error", err));
+                            }
+                        }
+                    } 
+                    // Stage 2: Yellow (Approach/Handback) - 600m Appr OR 100-200m Leaving
+                    else if ((!isLeaving && dist < 600) || (isLeaving && dist < 200)) {
+                        if (junction.status !== 'YELLOW') {
+                            if (!activeJunctions.hasOwnProperty(junction.id)) activeJunctions[junction.id] = junction.status;
+                            junction.status = 'YELLOW';
+                            if (signalMarkers[junction.id]) signalMarkers[junction.id].setStyle({ fillColor: 'orange' });
+                            
+                            fetch('/api/signal/update/', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+                                body: JSON.stringify({ junction_id: junction.id, status: 'YELLOW', trigger_alert: false })
+                            }).catch(err => console.error("Signal YELLOW error", err));
+                        }
+                    }
+                    // Stage 3: Departure -> Revert if was active and past 200m
+                    else if (activeJunctions.hasOwnProperty(junction.id)) {
+                        console.log(`Leaving ${junction.name} (Dist: ${dist.toFixed(1)}m). Reverting...`);
+                        let origStatus = activeJunctions[junction.id];
+                        delete activeJunctions[junction.id];
+                        
+                        junction.status = origStatus;
+                        if (signalMarkers[junction.id]) {
+                            const colorMap = { 'GREEN': 'green', 'YELLOW': 'orange', 'RED': 'red' };
+                            signalMarkers[junction.id].setStyle({ fillColor: colorMap[origStatus] || 'red' });
+                        }
+                        
+                        fetch('/api/signal/update/', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+                            body: JSON.stringify({ junction_id: junction.id, status: origStatus, trigger_alert: false })
+                        }).catch(err => console.error("Signal revert error", err));
+                    }
+                });
+            }
+
+            // pointIndex removed from here to prevent skipping points
+
+            if (mapSocket.readyState === WebSocket.OPEN) {
+                const payload = {
+                    type: 'map_update',
+                    ambulance_id: ambId,
+                    lat: currentLat,
+                    lng: currentLng,
+                    color: routeColor,
+                    rotation: currentAccumulatedRotation,
+                    duration: elapsed
+                };
+                
+                if (!firstUpdateSent) {
+                    payload.route_path = broadcastPath;
+                    firstUpdateSent = true;
+                }
+
+                mapSocket.send(JSON.stringify(payload));
+            }
+        }, 500);
+    };
+
+    endBtn.onclick = function () {
+        isDriving = false;
+        clearInterval(simulationInterval);
+        startBtn.disabled = false;
+        endBtn.disabled = true;
+
+        // Revert any remaining overridden junctions
+        if (isEmergencyActive) {
+            Object.keys(activeJunctions).forEach(jId => {
+                fetch('/api/signal/update/', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+                    body: JSON.stringify({ junction_id: parseInt(jId), status: activeJunctions[jId] })
+                });
+
+                let j = junctions.find(jx => jx.id == jId);
+                if (j) {
+                    j.status = activeJunctions[jId];
+                    let origColor = j.status === 'GREEN' ? 'green' : (j.status === 'YELLOW' ? 'orange' : 'red');
+                    if (signalMarkers[j.id]) signalMarkers[j.id].setStyle({ fillColor: origColor });
+                }
+            });
+            activeJunctions = {};
+        }
+
+        if (destMarker) map.removeLayer(destMarker);
+        if (routeLine) map.removeLayer(routeLine);
+        destLat = null; destLng = null;
+        destDisplay.value = "";
+
+        statusText.innerHTML = "<span class='text-secondary'>Finished. Select new destination.</span>";
+
+        if (mapSocket.readyState === WebSocket.OPEN) {
+            mapSocket.send(JSON.stringify({
+                type: 'route_end',
+                ambulance_id: ambId
+            }));
+        }
+    };
+
+    reqBtn.onclick = function () {
+        statusText.innerHTML = "<span class='text-warning fw-bold'>Requesting Clearance...</span>";
+        isEmergencyActive = true;
+        activeJunctions = {}; // Reset active trackers for new emergency
+        notifiedJunctions = {}; // Reset notification lock
+
+        fetch('/api/emergency-request/', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': getCookie('csrftoken')
+            },
+            body: JSON.stringify({ driver_id: '{{ user.username }}', lat: currentLat, lng: currentLng })
+        }).then(res => res.json()).then(data => {
+            statusText.innerHTML = "<span class='text-success fw-bold'>Clearance Granted! Signals will turn Green as you approach.</span>";
+            if (!isDriving) {
+                startBtn.click();
+            }
+        });
+    };
+
+    mapSocket.onmessage = function (e) {
+        const data = JSON.parse(e.data);
+        if (data.type === 'signal_update') {
+            if (signalMarkers[data.junction_id]) {
+                let color = data.status === 'GREEN' ? 'green' : (data.status === 'YELLOW' ? 'orange' : 'red');
+                signalMarkers[data.junction_id].setStyle({ fillColor: color });
+            }
+            let jx = junctions.find(jx => jx.id == data.junction_id);
+            if (jx) jx.status = data.status;
+        }
+    };
+
+    function getCookie(name) {
+        let cookieValue = null;
+        if (document.cookie && document.cookie !== '') {
+            const cookies = document.cookie.split(';');
+            for (let i = 0; i < cookies.length; i++) {
+                const cookie = cookies[i].trim();
+                if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                    cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                    break;
+                }
+            }
+        }
+        return cookieValue;
+    }
+    });
+</script>
+{% endblock %}

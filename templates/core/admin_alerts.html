@@ -1,0 +1,137 @@
+{% extends 'base.html' %}
+
+{% block title %}Emergency Alerts{% endblock %}
+
+{% block content %}
+<section class="u-section u-bg-light py-5">
+    <div class="container">
+        <div class="d-flex justify-content-between align-items-center mb-4">
+            <h2>Emergency Alerts</h2>
+            <div>
+                <form method="POST" action="{% url 'clear_all_alerts' %}" class="d-inline">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-danger me-2" onclick="return confirm('WARNING: Are you sure you want to permanently delete ALL emergency alerts from the database?')">Clear All Alerts</button>
+                </form>
+                <a href="{% url 'admin_dashboard' %}" class="btn btn-outline-dark">Back to Dashboard</a>
+            </div>
+        </div>
+
+        <div class="card shadow-sm border-0 p-4">
+            <div class="table-responsive">
+                <table class="table table-hover align-middle">
+                    <thead class="table-dark">
+                        <tr>
+                            <th>Time</th>
+                            <th>Junction</th>
+                            <th>Message</th>
+                            <th>Severity</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for alert in alerts %}
+                        <tr>
+                            <td>{{ alert.timestamp|date:"M d, Y H:i" }}</td>
+                            <td>{{ alert.junction.name }}</td>
+                            <td>{{ alert.message }}</td>
+                            <td>
+                                {% if alert.severity == 'CRITICAL' %}
+                                <span class="badge bg-danger">{{ alert.severity }}</span>
+                                {% else %}
+                                <span class="badge bg-warning text-dark">{{ alert.severity }}</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if alert.is_resolved %}
+                                <span class="badge bg-success">Resolved</span>
+                                {% else %}
+                                <span class="badge bg-danger">Active</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% empty %}
+                        <tr>
+                            <td colspan="5" class="text-center text-muted py-4">No emergency alerts found.</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+<style>
+    @keyframes pulse-bg-admin {
+        0% { background-color: rgba(220, 53, 69, 0.1); }
+        50% { background-color: rgba(220, 53, 69, 0.4); }
+        100% { background-color: rgba(220, 53, 69, 0.1); }
+    }
+    .alarm-row { animation: pulse-bg-admin 1.5s infinite; border-left: 5px solid #dc3545 !important; }
+</style>
+
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
+        const alertSocket = new WebSocket(wsScheme + '://' + window.location.host + '/ws/alerts/global/');
+
+        const alertsTableBody = document.querySelector('tbody');
+
+        alertSocket.onopen = function() { console.log("✅ Alert WebSocket Connected (Admin Global)"); };
+        alertSocket.onerror = function(err) { console.error("❌ Alert WebSocket Error:", err); };
+        alertSocket.onclose = function() { console.warn("⚠️ Alert WebSocket Closed"); };
+
+        function playAlarmSound() {
+            try {
+                var context = new (window.AudioContext || window.webkitAudioContext)();
+                var osc = context.createOscillator();
+                var gain = context.createGain();
+                osc.connect(gain);
+                gain.connect(context.destination);
+                osc.type = "sawtooth";
+                osc.frequency.setValueAtTime(440, context.currentTime);
+                osc.frequency.linearRampToValueAtTime(880, context.currentTime + 0.5);
+                osc.frequency.linearRampToValueAtTime(440, context.currentTime + 1.0);
+                osc.start();
+                osc.stop(context.currentTime + 2);
+            } catch(e) { console.log("Audio blocked", e); }
+        }
+
+        alertSocket.onmessage = function (e) {
+            const data = JSON.parse(e.data);
+            console.log("🔔 New Alert Recv:", data);
+            
+            if (data.type === 'new_alert') {
+                const isAlarm = data.data.is_alarm === true;
+                if (isAlarm) playAlarmSound();
+
+                // Clear "No alerts found" row
+                if (alertsTableBody.innerHTML.includes("No emergency alerts found")) {
+                    alertsTableBody.innerHTML = '';
+                }
+
+                const newRow = document.createElement('tr');
+                if (isAlarm) newRow.className = "alarm-row";
+                
+                // Format time nicely
+                const now = new Date();
+                const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                const dateStr = now.toLocaleDateString([], { month: 'short', day: '2-digit', year: 'numeric' });
+
+                newRow.innerHTML = `
+                    <td>${dateStr} ${timeStr}</td>
+                    <td>${data.data.junction}</td>
+                    <td class="${isAlarm ? 'fw-bold text-danger' : ''}">${data.data.message}</td>
+                    <td>
+                        <span class="badge ${isAlarm ? 'bg-danger' : 'bg-warning text-dark'}">${isAlarm ? 'CRITICAL' : 'HIGH'}</span>
+                    </td>
+                    <td>
+                        <span class="badge bg-danger">Active</span>
+                    </td>
+                `;
+                alertsTableBody.prepend(newRow);
+            }
+        };
+
+        alertSocket.onclose = function() { console.error("Alert socket closed"); };
+    });
+</script>
+{% endblock %}

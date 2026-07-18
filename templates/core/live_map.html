@@ -1,0 +1,316 @@
+{% extends 'base.html' %}
+
+{% block title %}Live City Map{% endblock %}
+
+{% block content %}
+<!-- Leaflet CSS -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+
+<style>
+    /* Smooth movement for ambulance icon */
+    .leaflet-marker-icon {
+        transition: transform 0.5s linear !important;
+    }
+</style>
+
+<section class="u-section u-bg-alt py-5">
+    <div class="container-fluid px-5">
+        <div class="d-flex justify-content-between align-items-center mb-4">
+            <h2>Live City Map Overview</h2>
+            <a href="{% url 'admin_dashboard' %}" class="btn btn-outline-dark">Back to Dashboard</a>
+        </div>
+
+        <div class="row">
+            <div class="col-lg-9">
+                <!-- Leaflet Map Container -->
+                <div class="card border-0 shadow-sm p-0 overflow-hidden" style="height: 700px;">
+                    <div id="city-map" style="width: 100%; height: 100%; z-index: 1;"></div>
+                </div>
+            </div>
+
+            <div class="col-lg-3">
+                <div class="card border-0 shadow-sm">
+                    <div class="card-header bg-dark text-white fw-bold">
+                        <i class="fa-solid fa-traffic-light me-2"></i> Junction Status
+                    </div>
+                    <ul class="list-group list-group-flush" style="max-height: 645px; overflow-y: auto;">
+                        {% for junction in junctions %}
+                        <li class="list-group-item d-flex justify-content-between align-items-center">
+                            <div>
+                                <h6 class="mb-0">{{ junction.name }}</h6>
+                                <small class="text-muted">{{ junction.latitude }}, {{ junction.longitude }}</small>
+                            </div>
+                            {% if junction.current_status == 'GREEN' %}
+                            <span class="badge bg-success rounded-pill px-3 py-2">GREEN</span>
+                            {% elif junction.current_status == 'YELLOW' %}
+                            <span class="badge bg-warning text-dark rounded-pill px-3 py-2">YELLOW</span>
+                            {% else %}
+                            <span class="badge bg-danger rounded-pill px-3 py-2">RED</span>
+                            {% endif %}
+                        </li>
+                        {% empty %}
+                        <li class="list-group-item text-muted text-center py-4">No junctions simulated yet.</li>
+                        {% endfor %}
+                    </ul>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Leaflet JS -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        // Initialize Map centered on Trivandrum City Center (Statue/Palayam)
+        var map = L.map('city-map').setView([8.50, 76.94], 13);
+
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }).addTo(map);
+
+        // Junctions data passed from Django View
+        var junctions = [
+            {% for junction in junctions %}
+            {
+            "id": {{ junction.id }},
+            "name": "{{ junction.name|escapejs }}",
+            "lat": parseFloat("{{ junction.latitude|default_if_none:'8.5241' }}"),
+            "lng": parseFloat("{{ junction.longitude|default_if_none:'76.9366' }}"),
+            "status": "{{ junction.current_status }}"
+        },
+        {% endfor %}
+        ];
+
+    // Custom marker colors based on traffic status
+    const junctionMarkers = {};
+    junctions.forEach(function (j) {
+        var color = j.status === 'GREEN' ? 'green' : (j.status === 'YELLOW' ? 'orange' : 'red');
+
+        var circleMarker = L.circleMarker([j.lat, j.lng], {
+            radius: 12, fillColor: color, color: '#fff', weight: 2, opacity: 1, fillOpacity: 0.8
+        }).addTo(map);
+
+        circleMarker.bindPopup("<b>" + j.name + "</b><br>Status: " + j.status);
+        junctionMarkers[j.id] = circleMarker;
+    });
+
+    // Track active routes globally by ambulance ID
+    const activeRoutes = {};
+    
+    const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
+    const mapSocket = new WebSocket(wsScheme + '://' + window.location.host + '/ws/map/');
+
+    mapSocket.onmessage = function (e) {
+        const data = JSON.parse(e.data);
+        const rawData = data.data || data;
+        const type = rawData.type || data.type;
+        const ambId = rawData.ambulance_id || data.ambulance_id;
+        const lat = rawData.lat;
+        const lng = rawData.lng;
+        const rotation = rawData.rotation;
+        const routePath = rawData.route_path;
+        const color = rawData.color || "#ff0000";
+        const duration = rawData.duration || 500;
+
+        function updateSignalStatus(jId, status) {
+            const marker = junctionMarkers[jId];
+            if (marker) {
+                const color = status === 'GREEN' ? 'green' : (status === 'YELLOW' ? 'orange' : 'red');
+                marker.setStyle({ fillColor: color });
+                marker.setPopupContent("<b>Signal Updated</b><br>Status: " + status);
+            }
+        }
+
+        if (type === 'route_start') {
+            if (!routePath || routePath.length === 0) return;
+            
+            const startLat = routePath[0][0];
+            const startLng = routePath[0][1];
+            const destLat = routePath[routePath.length - 1][0];
+            const destLng = routePath[routePath.length - 1][1];
+
+            const ambIcon = L.divIcon({
+                className: 'custom-div-icon',
+                html: `<div style="width:45px; height:45px; display:flex; align-items:center; justify-content:center; font-size:36px; filter: drop-shadow(0 0 2px white); transform-origin: 22px 36px; transition: transform 0.5s linear;">🚑</div>`,
+                iconSize: [45, 45], iconAnchor: [22, 36]
+            });
+            
+            const destIcon = L.divIcon({
+                className: 'custom-dest-icon',
+                html: `<div style="background-color:black; color:white; width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; border:2px solid white;">🏁</div>`,
+                iconSize: [24, 24], iconAnchor: [12, 12]
+            });
+
+            if (activeRoutes[ambId]) {
+                if (activeRoutes[ambId].marker) map.removeLayer(activeRoutes[ambId].marker);
+                if (activeRoutes[ambId].dest) map.removeLayer(activeRoutes[ambId].dest);
+                if (activeRoutes[ambId].line) map.removeLayer(activeRoutes[ambId].line);
+            }
+
+            const mMarker = L.marker([startLat, startLng], {icon: ambIcon}).bindPopup("<b>" + ambId + "</b>").addTo(map);
+            const mDest = L.marker([destLat, destLng], {icon: destIcon}).addTo(map);
+            const mLine = L.polyline(routePath, {color: color, weight: 6, opacity: 0.8}).addTo(map);
+
+            activeRoutes[ambId] = { marker: mMarker, dest: mDest, line: mLine };
+            map.fitBounds(mLine.getBounds(), {padding: [50, 50]});
+        } 
+        else if (type === 'map_update') {
+            if (!activeRoutes[ambId]) activeRoutes[ambId] = {};
+            
+            if (activeRoutes[ambId].marker) {
+                // Determine smooth CSS transition duration from elapsed network parameter (default 0.2s)
+                const durationStr = duration ? (duration / 1000).toFixed(2) : '0.50';
+                const el = activeRoutes[ambId].marker.getElement();
+                if (el) {
+                    el.style.setProperty('transition', `transform ${durationStr}s linear`, 'important');
+                }
+
+                // Smooth position update natively handled by Leaflet when we don't recreate the icon!
+                activeRoutes[ambId].marker.setLatLng([parseFloat(lat), parseFloat(lng)]);
+                
+                if (rotation !== undefined) {
+                    if (el) {
+                        const innerDiv = el.querySelector('div');
+                        if (innerDiv) {
+                            innerDiv.style.transition = `transform ${durationStr}s linear`;
+                            innerDiv.style.transform = `rotate(${rotation}deg)`;
+                        }
+                    }
+                }
+            } else if (ambId && lat && lng) {
+                const rotationVal = (parseFloat(rotation) || 0);
+                const rotatedIcon = L.divIcon({
+                    className: 'custom-div-icon',
+                    html: `<div style="width: 45px; height: 45px; display: flex; align-items: center; justify-content: center; font-size: 36px; filter: drop-shadow(0 0 2px white); transform: rotate(${rotationVal}deg); transform-origin: 22px 36px; transition: transform 0.5s linear;">🚑</div>`,
+                    iconSize: [45, 45],
+                    iconAnchor: [22, 36]
+                });
+                activeRoutes[ambId].marker = L.marker([parseFloat(lat), parseFloat(lng)], {icon: rotatedIcon}).bindPopup("<b>" + ambId + "</b>").addTo(map);
+            }
+            
+            // Self-heal: Draw polyline and destination marker if missing
+            if (activeRoutes[ambId] && !activeRoutes[ambId].line && routePath && routePath.length > 0) {
+                activeRoutes[ambId].line = L.polyline(routePath, {color: color, weight: 6, opacity: 0.8}).addTo(map);
+                const dLat = routePath[routePath.length - 1][0];
+                const dLng = routePath[routePath.length - 1][1];
+                const dIcon = L.divIcon({
+                    className: 'custom-dest-icon',
+                    html: `<div style="background-color:black; color:white; width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; border:2px solid white;">🏁</div>`,
+                    iconSize: [24, 24], iconAnchor: [12, 12]
+                });
+                activeRoutes[ambId].dest = L.marker([dLat, dLng], {icon: dIcon}).addTo(map);
+                map.fitBounds(activeRoutes[ambId].line.getBounds(), {padding: [50, 50]});
+            }
+        } 
+        else if (type === 'route_end') {
+            if (activeRoutes[ambId]) {
+                if (activeRoutes[ambId].marker) map.removeLayer(activeRoutes[ambId].marker);
+                if (activeRoutes[ambId].dest) map.removeLayer(activeRoutes[ambId].dest);
+                if (activeRoutes[ambId].line) map.removeLayer(activeRoutes[ambId].line);
+                delete activeRoutes[ambId];
+            }
+        }
+        else if (type === 'signal_update') {
+            const jId = rawData.junction_id;
+            const status = rawData.status;
+            const marker = junctionMarkers[jId];
+            if (marker) {
+                const color = status === 'GREEN' ? 'green' : (status === 'YELLOW' ? 'orange' : 'red');
+                marker.setStyle({ fillColor: color });
+                marker.setPopupContent("<b>Signal Updated</b><br>Status: " + status);
+            }
+        }
+    };
+
+        // NEW: Simulation Setup Logic
+        const urlParams = new URLSearchParams(window.location.search);
+        const isSimSetup = urlParams.get('simulate') === 'true';
+        const simPoints = [];
+        const simMarkers = [];
+
+        if (isSimSetup) {
+            // Create UI Overlay
+            const overlay = document.createElement('div');
+            overlay.id = 'sim-overlay';
+            overlay.style = "position: absolute; top: 20px; left: 50%; transform: translateX(-50%); z-index: 1000; background: white; padding: 15px 25px; border-radius: 30px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); display: flex; align-items: center; gap: 15px;";
+            overlay.innerHTML = `
+                <div id="sim-info" class="fw-bold text-dark">🚩 Simulation Setup: Click to set <span id="step-name" class="text-primary">Start Point</span></div>
+                <button id="cancel-sim" class="btn btn-sm btn-outline-danger rounded-pill">Cancel</button>
+                <button id="start-sim-btn" class="btn btn-sm btn-success rounded-pill px-4" style="display:none;">🚀 Start Simulation</button>
+            `;
+            document.getElementById('city-map').parentElement.appendChild(overlay);
+
+            document.getElementById('cancel-sim').onclick = () => window.location.href = window.location.pathname;
+
+            map.on('click', function(e) {
+                if (simPoints.length < 3) {
+                    const lat = e.latlng.lat;
+                    const lng = e.latlng.lng;
+                    simPoints.push([lat, lng]);
+                    
+                    // Add marker
+                    const num = simPoints.length;
+                    const marker = L.marker([lat, lng], {
+                        icon: L.divIcon({
+                            className: 'sim-marker',
+                            html: `<div style="background:#2563eb; color:white; width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-weight:bold; border:2px solid white;">${num}</div>`,
+                            iconSize: [24, 24], iconAnchor: [12, 12]
+                        })
+                    }).addTo(map);
+                    simMarkers.push(marker);
+
+                    // Update UI
+                    if (num === 1) document.getElementById('step-name').innerText = "Waypoint";
+                    if (num === 2) document.getElementById('step-name').innerText = "Destination";
+                    if (num === 3) {
+                        document.getElementById('sim-info').innerText = "✅ 3 Points Selected!";
+                        document.getElementById('start-sim-btn').style.display = 'block';
+                    }
+                }
+            });
+
+            document.getElementById('start-sim-btn').onclick = function() {
+                this.disabled = true;
+                this.innerText = "Starting...";
+                
+                function getCookie(name) {
+                    let cookieValue = null;
+                    if (document.cookie && document.cookie !== '') {
+                        const cookies = document.cookie.split(';');
+                        for (let i = 0; i < cookies.length; i++) {
+                            const cookie = cookies[i].trim();
+                            if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                                cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                                break;
+                            }
+                        }
+                    }
+                    return cookieValue;
+                }
+
+                fetch('/api/start-sim/', {
+                    method: 'POST',
+                    headers: { 
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': getCookie('csrftoken')
+                    },
+                    body: JSON.stringify({ points: simPoints })
+                })
+                .then(res => res.json())
+                .then(data => {
+                    if (data.error) alert(data.error);
+                    else {
+                        overlay.remove();
+                        simMarkers.forEach(m => map.removeLayer(m));
+                        const newUrl = window.location.pathname;
+                        window.history.pushState({path:newUrl},'',newUrl);
+                    }
+                });
+            };
+        }
+    });
+</script>
+{% endblock %}

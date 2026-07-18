@@ -1,0 +1,222 @@
+{% extends 'base.html' %}
+
+{% block title %}Add Ambulance Driver{% endblock %}
+
+{% block content %}
+<section class="u-section u-bg-light py-5">
+    <div class="container">
+        <div class="row justify-content-center">
+            <div class="col-lg-6">
+                <div class="d-flex justify-content-between align-items-center mb-4">
+                    <h2>Register Ambulance Driver</h2>
+                    <a href="{% url 'manage_drivers' %}" class="btn btn-outline-secondary">Back</a>
+                </div>
+
+                <div class="card shadow-sm border-0 p-4">
+                    <form method="POST" novalidate>
+                        {% csrf_token %}
+                        {% if form.non_field_errors %}
+                        <div class="alert alert-danger">
+                            {% for error in form.non_field_errors %}
+                            {{ error }}
+                            {% endfor %}
+                        </div>
+                        {% endif %}
+
+                        <!-- Username & Email -->
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label fw-bold">{{ form.username.label }}</label>
+                                {% if form.username.errors %}
+                                {% for error in form.username.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+                                {% endif %}
+                                {{ form.username }}
+                                {% if form.username.help_text %}<div class="form-text">{{ form.username.help_text }}</div>{% endif %}
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label fw-bold">{{ form.email.label }}</label>
+                                {% if form.email.errors %}
+                                {% for error in form.email.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+                                {% endif %}
+                                {{ form.email }}
+                            </div>
+                        </div>
+
+                        <!-- First Name & Last Name -->
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label fw-bold">{{ form.first_name.label }}</label>
+                                {% if form.first_name.errors %}
+                                {% for error in form.first_name.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+                                {% endif %}
+                                {{ form.first_name }}
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label fw-bold">{{ form.last_name.label }}</label>
+                                {% if form.last_name.errors %}
+                                {% for error in form.last_name.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+                                {% endif %}
+                                {{ form.last_name }}
+                            </div>
+                        </div>
+
+                        <!-- Password & Confirm Password -->
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label fw-bold">{{ form.password.label }}</label>
+                                {% if form.password.errors %}
+                                {% for error in form.password.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+                                {% endif %}
+                                {{ form.password }}
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label fw-bold">{{ form.confirm_password.label }}</label>
+                                {% if form.confirm_password.errors %}
+                                {% for error in form.confirm_password.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+                                {% endif %}
+                                {{ form.confirm_password }}
+                            </div>
+                        </div>
+
+                        <!-- Ambulance ID & Vehicle Number -->
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label fw-bold">{{ form.ambulance_id.label }}</label>
+                                {% if form.ambulance_id.errors %}
+                                {% for error in form.ambulance_id.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+                                {% endif %}
+                                {{ form.ambulance_id }}
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label fw-bold">{{ form.vehicle_number.label }}</label>
+                                {% if form.vehicle_number.errors %}
+                                {% for error in form.vehicle_number.errors %}<div class="text-danger small">{{ error }}</div>{% endfor %}
+                                {% endif %}
+                                {{ form.vehicle_number }}
+                            </div>
+                        </div>
+
+                        <button type="submit" class="btn text-white w-100 py-2 mt-3"
+                            style="background-color: #a43385;">Register Driver</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Real-time field validation -->
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const inputs = document.querySelectorAll('input, select, textarea');
+        inputs.forEach(input => {
+            if (input.type !== 'submit' && input.type !== 'checkbox' && input.type !== 'radio') {
+                input.classList.add('form-control');
+            }
+        });
+
+        // Validation Rules and Patterns
+        const patterns = {
+            'first_name': { regex: /^[a-zA-Z\s]+$/, error: "First name must contain only alphabetic characters." },
+            'last_name': { regex: /^[a-zA-Z\s]+$/, error: "Last name must contain only alphabetic characters." },
+            'email': { regex: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, error: "Please enter a valid email address." },
+            'username': { regex: /^[a-zA-Z0-9@/./+/-/_]+$/, error: "Username contains invalid characters." },
+            'password': { regex: /^(?=.*[a-zA-Z])(?=.*\d).{8,}$/, error: "Password must be at least 8 characters and contain both letters and digits." }
+        };
+
+        // Debounce helper for API calls
+        let timeout = null;
+        function debounceAvailabilityCheck(field, fieldName, value) {
+            clearTimeout(timeout);
+            timeout = setTimeout(() => {
+                fetch(`/accounts/check-availability/?${fieldName}=${encodeURIComponent(value)}`)
+                    .then(response => response.json())
+                    .then(data => {
+                        let errorDiv = field.parentNode.querySelector('.js-validation-error');
+                        if (!data.available) {
+                            field.classList.add('is-invalid');
+                            if (errorDiv) errorDiv.innerText = `${fieldName.charAt(0).toUpperCase() + fieldName.slice(1)} already exists.`;
+                        }
+                    });
+            }, 500);
+        }
+
+        function setupValidation(field) {
+            if (!field) return;
+
+            const triggerValidation = () => {
+                const value = field.value.trim();
+                const fieldName = field.getAttribute('name');
+                const rule = patterns[fieldName];
+                
+                let errorDiv = field.parentNode.querySelector('.js-validation-error');
+                if (!errorDiv) {
+                    errorDiv = document.createElement('div');
+                    errorDiv.className = 'text-danger small mt-1 js-validation-error';
+                    field.parentNode.appendChild(errorDiv);
+                }
+
+                if ((field.hasAttribute('required') || fieldName === 'email' || fieldName === 'username') && !value) {
+                    field.classList.add('is-invalid');
+                    errorDiv.innerText = "This field is required.";
+                } else if (value && rule && !rule.regex.test(value)) {
+                    field.classList.add('is-invalid');
+                    errorDiv.innerText = rule.error;
+                } else {
+                    field.classList.remove('is-invalid');
+                    errorDiv.innerText = '';
+
+                    // Add AJAX check for username and email availability
+                    if (value && (fieldName === 'username' || fieldName === 'email')) {
+                        debounceAvailabilityCheck(field, fieldName, value);
+                    }
+                }
+            };
+
+            field.addEventListener('blur', triggerValidation);
+            field.addEventListener('input', triggerValidation);
+            // Run on load too
+            if (field.value) triggerValidation();
+        }
+
+        // Initialize validation for all inputs and selects
+        const form = document.querySelector('form');
+        const formFields = form.querySelectorAll('input, select, textarea');
+        formFields.forEach(field => {
+            if (field.type !== 'submit' && field.type !== 'hidden') {
+                setupValidation(field);
+            }
+        });
+
+        // Also prevent form submission if there are errors
+        form.addEventListener('submit', function(event) {
+            formFields.forEach(field => {
+                if (field.type !== 'submit' && field.type !== 'hidden') {
+                    // Trigger validation manually on submit
+                    const value = field.value.trim();
+                    const fieldName = field.getAttribute('name');
+                    const rule = patterns[fieldName];
+                    let errorDiv = field.parentNode.querySelector('.js-validation-error');
+                    
+                    if (!errorDiv) {
+                        errorDiv = document.createElement('div');
+                        errorDiv.className = 'text-danger small mt-1 js-validation-error';
+                        field.parentNode.appendChild(errorDiv);
+                    }
+
+                    if (field.hasAttribute('required') && !value) {
+                        field.classList.add('is-invalid');
+                        errorDiv.innerText = "This field is required.";
+                    }
+                }
+            });
+            
+            if (form.querySelectorAll('.is-invalid').length > 0) {
+                event.preventDefault();
+                event.stopPropagation();
+                form.querySelector('.is-invalid').focus();
+            }
+        });
+    });
+</script>
+{% endblock %}

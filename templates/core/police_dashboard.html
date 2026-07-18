@@ -1,0 +1,376 @@
+{% extends 'base.html' %}
+
+{% block title %}Police Dashboard{% endblock %}
+
+{% block content %}
+<!-- Leaflet CSS -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+
+<style>
+    /* Smooth movement for ambulance icon */
+    .leaflet-marker-icon {
+        transition: transform 0.5s linear !important;
+    }
+</style>
+
+<style>
+    @keyframes pulse-bg {
+        0% { background-color: #dc3545; }
+        50% { background-color: #ffc107; }
+        100% { background-color: #dc3545; }
+    }
+    .pulse-bg { animation: pulse-bg 1s infinite; }
+</style>
+
+<section class="u-section u-bg-light">
+    <div class="container-fluid px-5">
+        <div class="d-flex justify-content-between align-items-center mb-4">
+            <h2 class="m-0">Police Dashboard - <span class="text-primary">{{ assigned_junction.name }}</span></h2>
+            <span class="badge bg-success p-2 px-3 rounded-pill"><i class="fa-solid fa-shield-halved me-1"></i> Active Status</span>
+        </div>
+        <div class="row">
+            <div class="col-lg-9">
+                <div class="card shadow-sm border-0 p-4">
+                    <h4 class="text-danger"><i class="fa-solid fa-bell"></i> Active Alerts</h4>
+                    <ul class="list-group list-group-flush mt-3" id="alerts-list">
+                        <li class="list-group-item text-muted">No active alerts at your junctions.</li>
+                    </ul>
+                </div>
+                
+                <div class="card shadow-sm border-0 p-0 mt-4 overflow-hidden" style="height: 700px;">
+                    <div id="city-map" style="width: 100%; height: 100%; z-index: 1;"></div>
+                </div>
+            </div>
+            <div class="col-lg-3">
+                <div class="card shadow-sm border-0 p-4 bg-dark text-white text-center mb-4">
+                    <h4>Signal Status</h4>
+                    <div id="signal-light"
+                        style="width: 100px; height: 100px; border-radius: 50%; background-color: red; margin: 20px auto;">
+                    </div>
+                    <p id="signal-text">NORMAL OPERATION</p>
+                </div>
+
+                <div class="card shadow-sm border-0 p-4">
+                    <h5 class="mb-3">Manual Override</h5>
+                    <div class="d-grid gap-2">
+                        <button class="btn btn-danger fw-bold" onclick="updateSignal('RED')">Set RED</button>
+                        <button class="btn btn-warning fw-bold text-dark" onclick="updateSignal('YELLOW')">Set
+                            YELLOW</button>
+                        <button class="btn btn-success fw-bold" onclick="updateSignal('GREEN')">Set GREEN</button>
+                    </div>
+                    <p id="override-status" class="mt-2 text-muted small text-center"></p>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const junctionId = "{{ assigned_junction.id }}";
+        const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
+        const alertSocket = new WebSocket(wsScheme + '://' + window.location.host + '/ws/alerts/' + junctionId + '/');
+
+        const alertsList = document.getElementById('alerts-list');
+        const signalLight = document.getElementById('signal-light');
+        const signalText = document.getElementById('signal-text');
+
+        // Audio Alert Logic
+        function playAlertSound(isAlarm) {
+            try {
+                var context = new (window.AudioContext || window.webkitAudioContext)();
+                if (isAlarm) {
+                    // Sustained Siren Sound
+                    var osc = context.createOscillator();
+                    var gain = context.createGain();
+                    osc.connect(gain);
+                    gain.connect(context.destination);
+                    osc.type = "sawtooth";
+                    osc.frequency.setValueAtTime(440, context.currentTime);
+                    osc.frequency.linearRampToValueAtTime(880, context.currentTime + 0.5);
+                    osc.frequency.linearRampToValueAtTime(440, context.currentTime + 1.0);
+                    osc.start();
+                    osc.stop(context.currentTime + 2);
+                } else {
+                    var oscillator = context.createOscillator();
+                    oscillator.connect(context.destination);
+                    oscillator.type = "sine";
+                    oscillator.frequency.value = 523.25; 
+                    oscillator.start(context.currentTime);
+                    oscillator.stop(context.currentTime + 0.5);
+                }
+            } catch(e) { console.log("Audio play blocked", e); }
+        }
+
+        alertSocket.onmessage = function (e) {
+            const data = JSON.parse(e.data);
+            if (data.type === 'new_alert') {
+                const isAlarm = data.data.is_alarm === true;
+                playAlertSound(isAlarm);
+                
+                if (alertsList.innerHTML.includes("No active alerts")) {
+                    alertsList.innerHTML = '';
+                }
+
+                // Add new alert
+                const li = document.createElement('li');
+                li.id = "alert-" + data.data.id;
+                
+                if (isAlarm) {
+                    li.className = "list-group-item d-flex justify-content-between align-items-center fw-bold pulse-bg text-white";
+                    li.innerHTML = `
+                        <div>
+                            🚨 <span class="text-uppercase">Critical Alarm</span>: ${data.data.message} <br><small class="text-white-50">Approaching Junction NOW</small>
+                        </div>
+                        <button class="btn btn-sm btn-light fw-bold" onclick="resolveAlert(${data.data.id})">Acknowledge</button>
+                    `;
+                } else {
+                    li.className = "list-group-item d-flex justify-content-between align-items-center fw-bold";
+                    li.innerHTML = `
+                        <div class="text-danger">
+                            🚨 ${data.data.message} <br><small class="text-muted">Just now</small>
+                        </div>
+                        <button class="btn btn-sm btn-outline-success" onclick="resolveAlert(${data.data.id})">Resolve</button>
+                    `;
+                }
+                alertsList.prepend(li);
+
+                // Change Signal visually to Green
+                signalLight.style.backgroundColor = "green";
+                signalText.innerHTML = "EMERGENCY OVERRIDE: GREEN";
+                signalText.className = "text-success fw-bold";
+            }
+        };
+
+        alertSocket.onclose = function (e) {
+            console.error('Alert socket closed unexpectedly');
+        };
+
+        window.updateSignal = function (status) {
+            fetch('/api/signal/update/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': getCookie('csrftoken')
+                },
+                body: JSON.stringify({ junction_id: "{{ assigned_junction.id }}", status: status })
+            }).then(res => res.json()).then(data => {
+                const colorMap = { 'RED': 'red', 'YELLOW': 'orange', 'GREEN': 'green' };
+                signalLight.style.backgroundColor = colorMap[status];
+                signalText.innerHTML = `OVERRIDE: ${status}`;
+                signalText.className = "text-warning fw-bold";
+                document.getElementById('override-status').innerText = `Signal manually set to ${status}`;
+            });
+        };
+
+        window.resolveAlert = function (id) {
+            fetch('/api/alert/resolve/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': getCookie('csrftoken')
+                },
+                body: JSON.stringify({ alert_id: id })
+            }).then(res => res.json()).then(data => {
+                const li = document.getElementById("alert-" + id);
+                if (li) {
+                    li.remove();
+                }
+                if (alertsList.children.length === 0) {
+                    alertsList.innerHTML = '<li class="list-group-item text-muted">No active alerts at your junctions.</li>';
+
+                    // Reset signal logic after resolved if needed
+                    signalLight.style.backgroundColor = "red";
+                    signalText.innerHTML = "NORMAL OPERATION";
+                    signalText.className = "";
+                }
+            });
+        };
+
+        function getCookie(name) {
+            let cookieValue = null;
+            if (document.cookie && document.cookie !== '') {
+                const cookies = document.cookie.split(';');
+                for (let i = 0; i < cookies.length; i++) {
+                    const cookie = cookies[i].trim();
+                    if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                        cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                        break;
+                    }
+                }
+            }
+            return cookieValue;
+        }
+    });
+</script>
+
+<!-- Leaflet JS -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        // Initialize Map centered on Trivandrum City Center (Statue/Palayam)
+        var map = L.map('city-map').setView([8.50, 76.94], 13);
+
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }).addTo(map);
+
+        // Junctions data passed from Django View
+        var junctions = [
+            {% for junction in junctions %}
+            {
+                "id": {{ junction.id }},
+                "name": "{{ junction.name|escapejs }}",
+                "lat": parseFloat("{{ junction.latitude|default_if_none:'8.5241' }}"),
+                "lng": parseFloat("{{ junction.longitude|default_if_none:'76.9366' }}"),
+                "status": "{{ junction.current_status }}"
+            },
+            {% endfor %}
+        ];
+
+        // Custom marker colors based on traffic status
+        const junctionMarkers = {};
+        junctions.forEach(function (j) {
+            var color = j.status === 'GREEN' ? 'green' : (j.status === 'YELLOW' ? 'orange' : 'red');
+
+            var circleMarker = L.circleMarker([j.lat, j.lng], {
+                radius: 12, fillColor: color, color: '#fff', weight: 2, opacity: 1, fillOpacity: 0.8
+            }).addTo(map);
+
+            circleMarker.bindPopup("<b>" + j.name + "</b><br>Status: " + j.status);
+            junctionMarkers[j.id] = circleMarker;
+        });
+
+        // Track active routes globally by ambulance ID
+        const activeRoutes = {};
+        const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
+        const mapSocket = new WebSocket(wsScheme + '://' + window.location.host + '/ws/map/');
+
+        mapSocket.onmessage = function (e) {
+            const data = JSON.parse(e.data);
+            const rawData = data.data || data;
+            const type = rawData.type || data.type;
+            const ambId = rawData.ambulance_id || data.ambulance_id || "AMB-Unknown";
+            const lat = rawData.lat;
+            const lng = rawData.lng;
+            const rotation = rawData.rotation;
+            const routePath = rawData.route_path;
+            const color = rawData.color || "#ff0000";
+            const duration = rawData.duration || 500;
+            const targetJunctionId = rawData.target_junction_id;
+
+            // Targeted Visibility: If it's an AI ambulance, only show if it passes through OUR junction
+            if (rawData.is_ai && type === 'route_start') {
+                if (targetJunctionId != "{{ assigned_junction.id }}") return;
+                
+                function playAIAlert() {
+                    try {
+                        var context = new (window.AudioContext || window.webkitAudioContext)();
+                        var oscillator = context.createOscillator();
+                        oscillator.connect(context.destination);
+                        oscillator.type = "sawtooth";
+                        oscillator.frequency.value = 300;
+                        oscillator.start();
+                        oscillator.stop(context.currentTime + 1);
+                    } catch(e){}
+                }
+                playAIAlert();
+            }
+
+            if (type === 'route_start') {
+                if (!routePath || routePath.length === 0) return;
+                const startLat = routePath[0][0];
+                const startLng = routePath[0][1];
+                const destLat = routePath[routePath.length - 1][0];
+                const destLng = routePath[routePath.length - 1][1];
+
+                const ambIcon = L.divIcon({
+                    className: 'custom-div-icon',
+                    html: `<div style="width: 45px; height: 45px; display: flex; align-items: center; justify-content: center; font-size: 36px; filter: drop-shadow(0 0 2px white); transform-origin: 22px 36px; transition: transform 0.5s linear;">🚑</div>`,
+                    iconSize: [45, 45], iconAnchor: [22, 36]
+                });
+                const destIcon = L.divIcon({
+                    className: 'custom-dest-icon',
+                    html: `<div style="background-color:black; color:white; width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; border:2px solid white;">🏁</div>`,
+                    iconSize: [24, 24], iconAnchor: [12, 12]
+                });
+
+                if (activeRoutes[ambId]) {
+                    if (activeRoutes[ambId].marker) map.removeLayer(activeRoutes[ambId].marker);
+                    if (activeRoutes[ambId].dest) map.removeLayer(activeRoutes[ambId].dest);
+                    if (activeRoutes[ambId].line) map.removeLayer(activeRoutes[ambId].line);
+                }
+                const mMarker = L.marker([startLat, startLng], {icon: ambIcon}).bindPopup("<b>" + ambId + "</b>").addTo(map);
+                const mDest = L.marker([destLat, destLng], {icon: destIcon}).addTo(map);
+                const mLine = L.polyline(routePath, {color: color, weight: 4}).addTo(map);
+                activeRoutes[ambId] = { marker: mMarker, dest: mDest, line: mLine };
+                map.fitBounds(mLine.getBounds(), {padding: [50, 50]});
+            } 
+            else if (type === 'map_update') {
+                if (!activeRoutes[ambId]) activeRoutes[ambId] = {};
+                
+                if (activeRoutes[ambId].marker) {
+                    const durationStr = duration ? (duration / 1000).toFixed(2) : '0.50';
+                    const el = activeRoutes[ambId].marker.getElement();
+                    if (el) {
+                        el.style.setProperty('transition', `transform ${durationStr}s linear`, 'important');
+                    }
+                    
+                    activeRoutes[ambId].marker.setLatLng([parseFloat(lat), parseFloat(lng)]);
+                    
+                    if (rotation !== undefined) {
+                        if (el) {
+                            const innerDiv = el.querySelector('div');
+                            if (innerDiv) {
+                                innerDiv.style.transition = `transform ${durationStr}s linear`;
+                                innerDiv.style.transform = `rotate(${rotation}deg)`;
+                            }
+                        }
+                    }
+                } else if (ambId && lat && lng) {
+                    const rotationVal = (parseFloat(rotation) || 0);
+                    const rotatedIcon = L.divIcon({
+                        className: 'custom-div-icon',
+                        html: `<div style="width: 45px; height: 45px; display: flex; align-items: center; justify-content: center; font-size: 36px; filter: drop-shadow(0 0 2px white); transform: rotate(${rotationVal}deg); transform-origin: 22px 36px; transition: transform 0.5s linear;">🚑</div>`,
+                        iconSize: [45, 45], iconAnchor: [22, 36]
+                    });
+                    activeRoutes[ambId].marker = L.marker([parseFloat(lat), parseFloat(lng)], {icon: rotatedIcon}).bindPopup("<b>" + ambId + "</b>").addTo(map);
+                }
+
+                if (!activeRoutes[ambId].line && routePath && routePath.length > 0) {
+                    activeRoutes[ambId].line = L.polyline(routePath, {color: color, weight: 4}).addTo(map);
+                    const destLat = routePath[routePath.length - 1][0];
+                    const destLng = routePath[routePath.length - 1][1];
+                    const destIcon = L.divIcon({
+                        className: 'custom-dest-icon',
+                        html: `<div style="background-color:black; color:white; width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; border:2px solid white;">🏁</div>`,
+                        iconSize: [24, 24], iconAnchor: [12, 12]
+                    });
+                    activeRoutes[ambId].dest = L.marker([destLat, destLng], {icon: destIcon}).addTo(map);
+                    map.fitBounds(activeRoutes[ambId].line.getBounds(), {padding: [50, 50]});
+                }
+            } 
+            else if (type === 'signal_update') {
+                const jId = rawData.junction_id;
+                const status = rawData.status;
+                const marker = junctionMarkers[jId];
+                if (marker) {
+                    const color = status === 'GREEN' ? 'green' : (status === 'YELLOW' ? 'orange' : 'red');
+                    marker.setStyle({ fillColor: color });
+                    marker.setPopupContent("<b>Signal Updated</b><br>Status: " + status);
+                }
+            }
+            else if (type === 'route_end') {
+                if (activeRoutes[ambId]) {
+                    if (activeRoutes[ambId].marker) map.removeLayer(activeRoutes[ambId].marker);
+                    if (activeRoutes[ambId].dest) map.removeLayer(activeRoutes[ambId].dest);
+                    if (activeRoutes[ambId].line) map.removeLayer(activeRoutes[ambId].line);
+                    delete activeRoutes[ambId];
+                }
+            }
+        };
+    });
+</script>
+{% endblock %}

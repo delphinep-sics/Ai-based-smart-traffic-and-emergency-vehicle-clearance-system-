@@ -1,0 +1,324 @@
+{% extends 'base.html' %}
+
+{% block title %}Admin Dashboard{% endblock %}
+
+{% block content %}
+<section class="u-section">
+    <div class="container">
+        <h2 class="mb-4">Admin Dashboard</h2>
+        <div class="row">
+            <div class="col-md-4 mb-4">
+                <div class="card p-4 shadow-sm border-0 h-100">
+                    <h4>Manage Police</h4>
+                    <p>Assign junctions to traffic police.</p>
+                    <a href="{% url 'manage_police' %}" class="btn btn-primary rounded-pill w-100">Manage</a>
+                </div>
+            </div>
+            <div class="col-md-4 mb-4">
+                <div class="card p-4 shadow-sm border-0 h-100">
+                    <h4>Manage Drivers</h4>
+                    <p>Register new ambulance drivers.</p>
+                    <a href="{% url 'manage_drivers' %}" class="btn btn-secondary rounded-pill w-100"
+                        style="background-color: #a43385;">Manage</a>
+                </div>
+            </div>
+            <div class="col-md-4 mb-4">
+                <div class="card p-4 shadow-sm border-0 h-100">
+                    <h4>Live City Map</h4>
+                    <p>View all active ambulances and signals.</p>
+                    <a href="{% url 'live_map' %}" class="btn btn-outline-dark rounded-pill w-100">View Map</a>
+                </div>
+            </div>
+            <div class="col-md-4 mb-4">
+                <div class="card p-4 shadow-sm border-0 h-100">
+                    <h4>Manage Signals</h4>
+                    <p>Manually override traffic signals.</p>
+                    <a href="{% url 'manage_signals' %}" class="btn btn-danger rounded-pill w-100">Manage</a>
+                </div>
+            </div>
+            <div class="col-md-4 mb-4">
+                <div class="card p-4 shadow-sm border-0 h-100">
+                    <h4 class="position-relative">
+                        Emergency Alerts 
+                        <span id="admin-alert-badge" class="position-absolute top-0 start-100 translate-middle p-2 bg-warning border border-light rounded-circle d-none">
+                            <span class="visually-hidden">New alerts</span>
+                        </span>
+                    </h4>
+                    <p>View history of emergency alerts.</p>
+                    <a href="{% url 'admin_alerts' %}" class="btn btn-warning rounded-pill px-4 text-dark w-100">View Alerts</a>
+                </div>
+            </div>
+
+            <!-- AI WEBCAM SECTION -->
+            <div class="col-lg-12">
+                <div class="card p-4 shadow-sm border-0 bg-dark text-white mb-4">
+                    <div class="row align-items-center">
+                        <div class="col-md-6">
+                            <h3 class="text-primary mb-3"><i class="fa-solid fa-camera"></i> AI Traffic Monitor (Webcam)</h3>
+                            <p class="text-light">Start your camera and click "Scan" to simulate AI computer vision detecting an ambulance. This will automatically clear junctions in a 400m radius.</p>
+                            <div class="d-flex gap-2 mb-3">
+                                <button id="start-camera" class="btn btn-outline-light rounded-pill px-4">Start Camera</button>
+                                <button id="stop-camera" class="btn btn-outline-danger rounded-pill px-4 d-none">Stop Camera</button>
+                                <button id="capture-detect" class="btn btn-primary rounded-pill px-4" disabled>Scan & Detect</button>
+                            </div>
+                            <div id="ai-status" class="alert alert-secondary py-2 small d-none"></div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="bg-black rounded d-flex justify-content-center align-items-center overflow-hidden position-relative" style="height: 300px;">
+                                <video id="webcam" autoplay playsinline style="max-width: 100%; max-height: 100%;"></video>
+                                <canvas id="capture-canvas" class="d-none"></canvas>
+                                <canvas id="overlay-canvas" class="position-absolute" style="pointer-events: none;"></canvas>
+                                <div id="scan-overlay" class="position-absolute top-0 start-0 w-100 h-100 d-none" style="background: rgba(0, 123, 255, 0.2); border: 2px solid #007bff; animation: blink 1s infinite;"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<style>
+    @keyframes blink { 0% { opacity: 0.1; } 50% { opacity: 0.5; } 100% { opacity: 0.1; } }
+    .u-btn-primary, .u-btn-secondary { display: block; width: 100%; border-radius: 50px !important; padding: 10px !important; }
+</style>
+
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        const wsScheme = window.location.protocol === "https:" ? "wss" : "ws";
+        const mapSocket = new WebSocket(wsScheme + '://' + window.location.host + '/ws/map/');
+        const alertSocket = new WebSocket(wsScheme + '://' + window.location.host + '/ws/alerts/global/');
+
+        const badge = document.getElementById('admin-alert-badge');
+        const video = document.getElementById('webcam');
+        const startCamBtn = document.getElementById('start-camera');
+        const scanBtn = document.getElementById('capture-detect');
+        const aiStatus = document.getElementById('ai-status');
+        const overlay = document.getElementById('scan-overlay');
+
+        const stopCamBtn = document.getElementById('stop-camera');
+        const overlayCanvas = document.getElementById('overlay-canvas');
+        const overlayCtx = overlayCanvas.getContext('2d');
+        const captureCanvas = document.getElementById('capture-canvas');
+        const captureCtx = captureCanvas.getContext('2d');
+
+        let mediaStream = null;
+        let scanInterval = null;
+        let isRedirecting = false;
+
+        // Audio Alert Logic
+        function playAlertSound() {
+            try {
+                var context = new (window.AudioContext || window.webkitAudioContext)();
+                var oscillator = context.createOscillator();
+                var gainNode = context.createGain();
+                oscillator.connect(gainNode);
+                gainNode.connect(context.destination);
+                oscillator.type = "sine";
+                oscillator.frequency.value = 440;
+                gainNode.gain.setValueAtTime(0.5, context.currentTime);
+                oscillator.start(context.currentTime);
+                oscillator.stop(context.currentTime + 0.5);
+                
+                setTimeout(() => {
+                    var osc2 = context.createOscillator();
+                    osc2.connect(context.destination);
+                    osc2.type = "sine";
+                    osc2.frequency.value = 660;
+                    osc2.start(context.currentTime);
+                    osc2.stop(context.currentTime + 0.5);
+                }, 500);
+            } catch(e) { console.log("Audio failed", e); }
+        }
+
+        // Camera Logic
+        startCamBtn.onclick = async () => {
+            try {
+                mediaStream = await navigator.mediaDevices.getUserMedia({ video: true });
+                video.srcObject = mediaStream;
+                scanBtn.disabled = false;
+                startCamBtn.classList.add('d-none');
+                stopCamBtn.classList.remove('d-none');
+                
+                video.onloadedmetadata = () => {
+                    overlayCanvas.width = video.videoWidth;
+                    overlayCanvas.height = video.videoHeight;
+                    captureCanvas.width = video.videoWidth;
+                    captureCanvas.height = video.videoHeight;
+                    
+                    const rect = video.getBoundingClientRect();
+                    overlayCanvas.style.width = rect.width + 'px';
+                    overlayCanvas.style.height = rect.height + 'px';
+                };
+            } catch (err) {
+                alert("Camera Access Denied: " + err.message);
+            }
+        };
+
+        stopCamBtn.onclick = () => {
+            if (mediaStream) {
+                mediaStream.getTracks().forEach(track => track.stop());
+                video.srcObject = null;
+            }
+            if (scanInterval) clearInterval(scanInterval);
+            scanBtn.disabled = true;
+            scanBtn.innerHTML = "Scan & Detect";
+            scanBtn.classList.remove('btn-danger');
+            scanBtn.classList.add('btn-primary');
+            overlay.classList.add('d-none');
+            aiStatus.classList.add('d-none');
+            overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+            startCamBtn.classList.remove('d-none');
+            stopCamBtn.classList.add('d-none');
+        };
+
+        scanBtn.onclick = () => {
+            if (scanInterval) {
+                // Stop scanning
+                clearInterval(scanInterval);
+                scanInterval = null;
+                scanBtn.innerHTML = "Scan & Detect";
+                scanBtn.classList.remove('btn-danger');
+                scanBtn.classList.add('btn-primary');
+                overlay.classList.add('d-none');
+                aiStatus.classList.add('d-none');
+                overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+            } else {
+                // Start scanning
+                // Recalculate size just in case
+                const rect = video.getBoundingClientRect();
+                overlayCanvas.style.width = rect.width + 'px';
+                overlayCanvas.style.height = rect.height + 'px';
+                
+                scanBtn.innerHTML = "Stop Scan";
+                scanBtn.classList.remove('btn-primary');
+                scanBtn.classList.add('btn-danger');
+                overlay.classList.remove('d-none');
+                aiStatus.classList.remove('d-none');
+                aiStatus.classList.remove('alert-danger');
+                aiStatus.classList.add('alert-secondary');
+                aiStatus.innerHTML = "AI Model Active: Linking to YOLOv8 Backend...";
+                
+                scanInterval = setInterval(processFrame, 500);
+            }
+        };
+
+        async function processFrame() {
+            if (isRedirecting) return;
+            
+            // Draw current video frame to capture canvas
+            captureCtx.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
+            const base64Image = captureCanvas.toDataURL('image/jpeg', 0.8);
+            
+            try {
+                const res = await fetch('/api/webcam-detect/', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': getCookie('csrftoken')
+                    },
+                    body: JSON.stringify({ image: base64Image })
+                });
+                const data = await res.json();
+                
+                // Clear previous boxes
+                overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+                
+                if (data.detections && data.detections.length > 0) {
+                    let emergencyDetected = false;
+                    
+                    data.detections.forEach(det => {
+                        // Draw Bounding Box
+                        const [x1, y1, x2, y2] = det.bbox;
+                        
+                        // Set color based on whether the AI confirmed it as an emergency
+                        const isEmergency = det.is_emergency;
+                        overlayCtx.strokeStyle = isEmergency ? '#22c55e' : '#fbbf24'; // Green for ambulance, Yellow for debug
+                        overlayCtx.lineWidth = 4;
+                        overlayCtx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+                        
+                        // Prevent text from being drawn outside the top of the canvas
+                        let textBgY = y1 - 30;
+                        let textBaseY = y1 - 5;
+                        if (y1 < 35) {
+                            textBgY = y1 + 5; // Draw inside the box
+                            textBaseY = y1 + 30;
+                        }
+                        
+                        // Add some background to text for visibility
+                        const statusText = det.status ? ` [${det.status}]` : "";
+                        const label = `${det.class} ${(det.confidence*100).toFixed(0)}%${statusText}`;
+                        overlayCtx.fillStyle = isEmergency ? '#22c55e' : '#fbbf24';
+                        overlayCtx.fillRect(x1, textBgY, overlayCtx.measureText(label).width + 10, 30);
+                        overlayCtx.fillStyle = '#000000';
+                        overlayCtx.font = "bold 16px Arial";
+                        overlayCtx.fillText(label, x1 + 5, textBaseY);
+                        
+                        // Only trigger siren and logic if it's an actual emergency
+                        if (isEmergency) {
+                            emergencyDetected = true;
+                        }
+                    });
+                    
+                    if (emergencyDetected && !isRedirecting) {
+                        isRedirecting = true;
+                        playAlertSound();
+                        
+                        // Start Countdown
+                        let count = 5;
+                        aiStatus.classList.remove('alert-secondary');
+                        aiStatus.classList.add('alert-danger');
+                        aiStatus.innerHTML = `<span class='fw-bold'>🚨 EMERGENCY VEHICLE DETECTED!  in <span class="badge bg-dark">${count}s</span>...</span>`;
+                        
+                        const countdownInter = setInterval(() => {
+                            count--;
+                            if (count > 0) {
+                                aiStatus.innerHTML = `<span class='fw-bold'>🚨 EMERGENCY VEHICLE DETECTED! <span class="badge bg-dark">${count}s</span>...</span>`;
+                            } else {
+                                clearInterval(countdownInter);
+                                aiStatus.innerHTML = `<span class='fw-bold'>Triggering Simulation and Redirecting...</span>`;
+                                
+                                // Start Simulation Setup Mode on Live Map
+                                if(mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+                                window.location.href = "{% url 'live_map' %}?simulate=true";
+                            }
+                        }, 1000);
+                    }
+                }
+            } catch (e) {
+                console.error("Inference Error:", e);
+            }
+        }
+
+        function getDist(lat1, lon1, lat2, lon2) {
+            const R = 6371000;
+            const dLat = (lat2 - lat1) * Math.PI / 180;
+            const dLon = (lon2 - lon1) * Math.PI / 180;
+            const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        }
+
+        function getCookie(name) {
+            let cookieValue = null;
+            if (document.cookie && document.cookie !== '') {
+                const cookies = document.cookie.split(';');
+                for (let i = 0; i < cookies.length; i++) {
+                    const cookie = cookies[i].trim();
+                    if (cookie.substring(0, name.length + 1) === (name + '=')) {
+                        cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+                    }
+                }
+            }
+            return cookieValue;
+        }
+
+        alertSocket.onmessage = function (e) {
+            const data = JSON.parse(e.data);
+            if (data.type === 'new_alert') {
+                badge.classList.remove('d-none');
+                playAlertSound();
+            }
+        };
+    });
+</script>
+{% endblock %}
